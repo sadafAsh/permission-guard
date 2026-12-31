@@ -9,8 +9,8 @@ annotations, and it stops code that goes beyond them. It needs Java 25 and has n
 
 | What it does | How you use it |
 |---|---|
-| Stops a method, and everything it calls, from writing | [`@ReadOnly`](#what-counts-as-a-write) |
 | Limits the application, a class or a method to certain access: database, files, network, directory, email, messaging | [`@ApplicationAllows` and `@AllowOnly`](#access-levels) |
+| Stops a method, and everything it calls, from writing | [`@ReadOnly`](#what-counts-as-a-write) |
 | Refuses to start if SQL can contain text from outside | [On by default](#sql-injection) |
 | Lists what each of your services may access | [`--manifest` and `PermissionReport`](#inventory-of-services) |
 
@@ -19,26 +19,47 @@ to use its database and files, other than in the ways listed under [Limits](#lim
 
 ## How it works
 
-Put `@ReadOnly` on a method (or class), for example in a controller, and nothing it calls in the
-service, repository or other classes may write.
+State what the application may use, then narrow it for a class or a method:
 
 ```java
-@ReadOnly
-public List<Employee> list() {
-    return service.list();
+import static permissionguard.Permission.*;
+
+@ApplicationAllows({DATABASE, FILE})            // no network, directory, email or messaging anywhere
+public final class Main { ... }
+
+public class InvoiceService {
+
+    @AllowOnly(DATABASE)                        // no files
+    public void save(Connection connection, String customer) throws SQLException {
+        try (PreparedStatement insert = connection.prepareStatement("INSERT INTO invoice (customer) VALUES (?)")) {
+            insert.setString(1, customer);
+            insert.executeUpdate();
+        }
+    }
+
+    @AllowOnly(FILE_READ)                       // no database, and no writing or deleting files
+    public String template(Path file) throws IOException {
+        return Files.readString(file);
+    }
 }
 ```
 
-It is checked twice:
+The limits also hold for everything that a method calls. They are checked twice:
 
-1. **At startup**, every call from each `@ReadOnly` method is followed through your classes. If a
-   violation is reachable, the call path is printed and the application does not start.
-2. **At run time** (AOP), advice woven into your classes throws `PermissionViolationException` before
-   a write runs. This catches what the startup check cannot see, such as SQL built dynamically or
-   calls made by reflection.
+1. **At startup**, every call from each limited method is followed through your classes. If one goes beyond the
+   limit, the call path is printed and the application does not start. If `template` deleted the file:
 
-The application, a class or a method can also be limited to certain kinds of access, such as the database
-only or reading files only; see [Access levels](#access-levels).
+   ```
+   @AllowOnly InvoiceService.template (line 18)
+          file write: java.nio.file.Files.delete
+   ```
+
+2. **At run time** (AOP), advice woven into your classes and the JDK throws `PermissionViolationException` before
+   the access happens. This catches what the startup check cannot see, such as access inside libraries, SQL built
+   dynamically or calls made by reflection.
+
+All the permissions are listed under [Access levels](#access-levels). To stop a method from writing anything, whatever
+it uses, mark it `@ReadOnly`; see [What counts as a write](#what-counts-as-a-write).
 
 ## Use
 
